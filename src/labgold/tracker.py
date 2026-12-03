@@ -26,6 +26,15 @@ def create_signal(store, res, ctx, candle_ts, now_ts, kind="SIGNAL", meta=None):
     return sig
 
 
+def is_dup_shadow(store, res, ctx, now_ts, cfg):
+    """True bila sinyal bayangan searah dengan entry hampir sama sudah ada dalam jendela waktu (kebersihan data statistik)."""
+    for s in store.signals(kinds=("SHADOW",)):
+        if s["direction"] == res["status"] and now_ts - s["created_ts"] <= cfg["dup_window_h"] * 3600 \
+                and abs(s["entry"] - res["entry"]) <= cfg["dup_entry_atr"] * ctx["atr_m15"]:
+            return True
+    return False
+
+
 def _close(s, status, ts, note, r):
     s.update(status=status, closed_ts=int(ts), note=note, r=None if r is None else round(r, 3))
 

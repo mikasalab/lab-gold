@@ -9,7 +9,7 @@ UTC = dt.timezone.utc
 
 SYMBOL = "XAUUSD"
 TD_SYMBOL = "XAU/USD"
-VERSION_RULES = "v0.1"
+VERSION_RULES = "v0.2"
 
 # show = jumlah candle di gambar; fetch = jumlah candle yang diambil (lebih banyak agar EMA200 sudah stabil)
 TF = {

@@ -17,7 +17,7 @@ from .report import build_report, decisions_by_day
 from .session import ny_day_start, ny_now, session_state
 from .snapshot import build_table, compute_levels, frames_from_rows
 from .store import MemoryStore, MongoStore
-from .tracker import OPEN, create_signal, update_signals
+from .tracker import OPEN, create_signal, is_dup_shadow, update_signals
 from .validator import precheck, validate
 
 
@@ -27,6 +27,7 @@ def log_decision(store, now_ts, candle_ts, final, reason="", res=None, meta=None
     if res:
         doc.update({k: res[k] for k in ("status", "confidence", "pola_visual", "tipe_entry", "entry", "stop_loss", "take_profit",
                                         "analisa_gambar", "faktor_kunci", "jebakan_terdeteksi")})
+        doc.update({k: res[k] for k in ("condong", "kondisi_pemicu") if k in res})     # field baru v0.2 (opsional)
     if meta:
         doc.update({k: meta[k] for k in ("provider", "model", "latency_ms", "fallback")})
         doc["attempts"] = meta["attempts"]
@@ -168,7 +169,10 @@ def run(store, td, tg, atg, now_ts, cfg, force=False, session=None, ai_fn=None):
             if sig and not tg.send_photo(png, fmt_caption(sig, now_ts)):
                 alerts.fire("crash", "Sinyal tercatat tetapi pengiriman Telegram gagal (cek token/chat ID bot sinyal)", now_ts, key="tg_gagal", ttl=3600)
         elif final == "BAWAH_AMBANG":
-            create_signal(store, res, ctx, candle_ts, now_ts, "SHADOW", {"provider": meta["provider"], "model": meta["model"]})
+            if is_dup_shadow(store, res, ctx, now_ts, cfg):          # ide yang sama sudah dilacak: jangan hitung dua kali
+                print("[bayangan] duplikat ide yang sedang dilacak, dilewati")
+            else:
+                create_signal(store, res, ctx, candle_ts, now_ts, "SHADOW", {"provider": meta["provider"], "model": meta["model"]})
         print(f"[{final}] {res['status']} conf {res['confidence']} via {meta['model']} ({meta['latency_ms']} ms){' · ' + reason[:80] if reason else ''}")
         out = {"result": final}
         credits = store.get(f"credits:{ny_day_start(now_ts)}") or 0

@@ -45,7 +45,15 @@ def _num(x):
 
 
 def _txt(x, n):
-    return " ".join(str(x or "").split())[:n]
+    """Rapikan spasi; bila lebih panjang dari n, potong di batas kata dan beri '…' (bukan di tengah kata)."""
+    s = " ".join(str(x or "").split())
+    if len(s) <= n:
+        return s
+    cut = s[:n - 1]
+    sp = cut.rfind(" ")
+    if sp > n * 0.6:
+        cut = cut[:sp]
+    return cut.rstrip(" ,;:.-") + "…"
 
 
 def _lst(x, k, n=80):
@@ -67,11 +75,17 @@ def parse_result(text):
     if status not in ("LONG", "SHORT", "WAIT"):
         raise AIError(f"status tidak dikenal: {status[:20]}")
     conf = _num(d.get("confidence"))
-    r = {"status": status, "pola_visual": _txt(d.get("pola_visual"), 40),
+    cond = str(d.get("condong", "")).strip().upper()
+    cond = {"BUY": "LONG", "SELL": "SHORT", "NEUTRAL": "NETRAL", "NONE": "NETRAL"}.get(cond, cond)
+    if status in ("LONG", "SHORT"):
+        cond = status
+    elif cond not in ("LONG", "SHORT", "NETRAL"):
+        cond = ""                                   # model tidak mengisi: dicatat sebagai 'belum dicatat'
+    r = {"status": status, "condong": cond, "kondisi_pemicu": _txt(d.get("kondisi_pemicu"), 160), "pola_visual": _txt(d.get("pola_visual"), 40),
          "confidence": int(max(1, min(10, round(conf)))) if conf is not None else 1,
          "tipe_entry": "LIMIT" if str(d.get("tipe_entry", "")).upper() == "LIMIT" else "MARKET",
          "entry": _num(d.get("entry")), "stop_loss": _num(d.get("stop_loss")), "take_profit": _num(d.get("take_profit")),
-         "analisa_gambar": _txt(d.get("analisa_gambar"), 300), "faktor_kunci": _lst(d.get("faktor_kunci"), 4),
+         "analisa_gambar": _txt(d.get("analisa_gambar"), 320), "faktor_kunci": _lst(d.get("faktor_kunci"), 4),
          "jebakan_terdeteksi": _lst(d.get("jebakan_terdeteksi"), 3)}
     if status == "WAIT":
         r["entry"] = r["stop_loss"] = r["take_profit"] = None
