@@ -48,6 +48,7 @@ jobs:
       MIN_CONFIDENCE: ${{ vars.MIN_CONFIDENCE }}
       MAX_SIGNALS_DAY: ${{ vars.MAX_SIGNALS_DAY }}
       SEND_RESULTS: ${{ vars.SEND_RESULTS }}
+      GEMINI_THINKING: ${{ vars.GEMINI_THINKING }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
