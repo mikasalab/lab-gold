@@ -2,6 +2,25 @@
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/). Versi memakai Semantic Versioning.
 
+## [0.1.2] - 2026-12-03
+
+Temuan: 7 hari pertama = 81 WAIT, 0 sinyal, 0 sinyal bayangan, semua WAIT berconfidence 7, alasan selalu "belum ada konfirmasi",
+dan analisa hanya mempertimbangkan arah LONG. Penyebab utama ada di prompt (WAIT diposisikan sebagai pilihan paling aman),
+bukan di validator atau data.
+
+### Diubah
+- Prompt AI (aturan v0.2): hapus "WAIT sering paling benar", "kehilangan peluang lebih murah", dan "jawaban 'tidak' = WAIT"; LONG/SHORT setara,
+  AI bebas memilih gaya setup, dijelaskan bahwa sinyal berconfidence rendah hanya dicatat (bukan dikirim) sehingga tidak perlu menghindar dengan WAIT.
+  Confidence kini berarti kualitas peluang terbaik (juga untuk WAIT). `jebakan_terdeteksi` boleh kosong.
+- `VERSION_RULES` menjadi `v0.2` agar statistik prompt lama dan baru tidak tercampur.
+- Alert "Bot nyaris selalu WAIT": saran diperbaiki (menurunkan MIN_CONFIDENCE tidak berguna bila sinyal bayangan = 0).
+- Teks yang melebihi batas dipotong di batas kata dan diberi "…" (sebelumnya terpotong di tengah kata).
+
+### Ditambahkan
+- Field `condong` (LONG/SHORT/NETRAL) dan `kondisi_pemicu` (apa yang ditunggu saat WAIT), disimpan di koleksi `decisions`.
+- Laporan: bagian "Diagnosis WAIT" (sebaran confidence, arah condong, model terpakai, 3 contoh analisa terbaru); batas panjang pesan 3900 karakter.
+- Sinyal bayangan duplikat (arah sama, entry hampir sama, dalam 6 jam) tidak dicatat dua kali, supaya statistik tidak menggelembung.
+
 ## [0.1.1] - 2026-11-28
 
 ### Diubah
