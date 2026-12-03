@@ -101,7 +101,7 @@ def call_gemini(model, system, table, png, key, session=None, timeout=60):
             "contents": [{"role": "user", "parts": [
                 {"inline_data": {"mime_type": "image/png", "data": base64.b64encode(png).decode()}},
                 {"text": "TABEL ANGKA PENDUKUNG:\n" + table + "\n\nBerikan keputusan dalam JSON sesuai format."}]}],
-            "generationConfig": {"temperature": 0.3, "maxOutputTokens": 1500, "responseMimeType": "application/json"}}
+            "generationConfig": {"temperature": 0.3, "maxOutputTokens": 4000, "responseMimeType": "application/json"}}
     level = env("GEMINI_THINKING", "low")
     if level and level.lower() != "off":
         body["generationConfig"]["thinkingConfig"] = {"thinkingLevel": level.lower()}
