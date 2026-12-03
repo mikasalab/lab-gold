@@ -12,7 +12,8 @@ from labgold.notify import fmt_caption
 from labgold.session import session_state
 from labgold.snapshot import build_table, compute_levels, frames_from_rows
 from labgold.store import MemoryStore
-from labgold.tracker import create_signal, process, update_signals
+from labgold.report import build_report, wait_section
+from labgold.tracker import create_signal, is_dup_shadow, process, update_signals
 from labgold.validator import precheck, validate
 
 CTX = {"price": 4030.0, "atr_m15": 3.0, "atr_h1": 8.0}
@@ -297,6 +298,40 @@ class TestRun(unittest.TestCase):
                 self.store.add_decision({"ts": ts + k * 900, "final": "WAIT", "candle_ts": ts})
         self.go()
         self.assertTrue(any("nyaris selalu WAIT" in t for t in self.atg.texts))
+
+
+class TestV02(unittest.TestCase):
+    def test_parse_new_fields(self):
+        r = ai.parse_result('{"status":"WAIT","confidence":5,"condong":"short","kondisi_pemicu":"tunggu close di bawah 3650"}')
+        self.assertEqual((r["condong"], r["kondisi_pemicu"], r["confidence"]), ("SHORT", "tunggu close di bawah 3650", 5))
+        self.assertEqual(ai.parse_result('{"status":"WAIT"}')["condong"], "")                  # tidak diisi model
+        self.assertEqual(ai.parse_result('{"status":"buy","condong":"SHORT"}')["condong"], "LONG")   # status menang
+
+    def test_txt_cuts_at_word(self):
+        out = ai._txt("kata " * 100, 50)
+        self.assertLessEqual(len(out), 50)
+        self.assertTrue(out.endswith("…") and not out.endswith("ka…") or out.endswith("kata…"))
+
+    def test_shadow_dedup(self):
+        st = MemoryStore()
+        create_signal(st, res(conf=4), CTX, NOW - 900, NOW - 900, "SHADOW")
+        self.assertTrue(is_dup_shadow(st, res(entry=4030.5), CTX, NOW, CFG))
+        self.assertFalse(is_dup_shadow(st, res(entry=4040, sl=4034, tp=4052), CTX, NOW, CFG))
+        self.assertFalse(is_dup_shadow(st, res("SHORT", sl=4036, tp=4018), CTX, NOW, CFG))
+
+    def test_report_wait_section(self):
+        st = MemoryStore()
+        for k in range(5):
+            st.add_decision({"ts": NOW - 900 * k, "candle_ts": NOW, "final": "WAIT", "rules": "v0.2", "confidence": 3 + k % 3,
+                             "condong": "SHORT", "kondisi_pemicu": "tunggu pullback ke 3650", "analisa_gambar": "uji " * 80,
+                             "model": "gemini-3.5-flash-lite", "fallback": False})
+        st.add_decision({"ts": NOW - 5000, "candle_ts": NOW, "final": "WAIT", "rules": "v0.1", "confidence": 7})   # versi lama: diabaikan
+        txt = build_report(st, NOW)
+        self.assertIn("Diagnosis WAIT", txt)
+        self.assertIn("n=5", txt)
+        self.assertIn("pemicu", txt)
+        self.assertLess(len(txt), 4096)
+        self.assertEqual(wait_section([]), [])
 
 
 if __name__ == "__main__":
