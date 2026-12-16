@@ -6,7 +6,7 @@ from collections import Counter
 
 from .config import NY, VERSION_RULES, load_settings
 from .notify import BULAN, esc, fmt_wib
-from .tracker import filled_done, reach_rates, simulate_tp, stats_by_confidence
+from .tracker import filled_done, reach_rates, simulate_tp_pairs, stats_by_confidence
 
 MSG_MAX = 3900          # batas pesan Telegram 4096; sisakan ruang aman
 T95 = {1: 12.71, 2: 4.30, 3: 3.18, 4: 2.78, 5: 2.57, 6: 2.45, 7: 2.36, 8: 2.31, 9: 2.26, 10: 2.23, 15: 2.13, 20: 2.09, 30: 2.04}
@@ -160,12 +160,13 @@ def tp_section(store, cfg):
          "• pernah untung ≥: " + " · ".join(f"{k:g}R {round(100 * p)}%" for k, p in reach.items())]
     sims = []
     for k in (1.0, 1.5, 2.0, 3.0):
-        v = simulate_tp(sigs, k, cost)
-        if v:
-            sims.append(f"TP {k:g}R: {sum(v) / len(v):+.2f}R (n={len(v)})")
+        pr = simulate_tp_pairs(sigs, k, cost)
+        if pr:
+            sims.append(f"TP {k:g}R: {sum(a for a, _ in pr) / len(pr):+.2f}R vs aktual {sum(b for _, b in pr) / len(pr):+.2f}R (n={len(pr)})")
     if sims:
-        L.append("• simulasi rata-rata bila TP di: " + " · ".join(sims))
-    L.append("<i>Data pasca-TP baru terkumpul sejak v0.1.3; sinyal lama hanya batas bawah. Sampel kecil: baca sebagai arah, bukan bukti.</i>")
+        L.append("• simulasi rata-rata bila TP di (dibanding hasil aktual pada sinyal yang sama):")
+        L += [f"   {x}" for x in sims]
+    L.append("<i>Bandingkan simulasi hanya dengan 'aktual' di baris yang sama. Sinyal TP lama tanpa data pasca-TP dilewati untuk TP yang lebih jauh. Sampel kecil: baca sebagai arah, bukan bukti.</i>")
     return L
 
 

@@ -201,17 +201,26 @@ def reach_rates(sigs, ks=(1.0, 1.5, 2.0, 3.0)):
             for k in ks}
 
 
-def simulate_tp(sigs, k, cost):
-    """Daftar hasil R andai TP semua sinyal ada di kR (entry dan SL tetap). Sinyal yang tidak bisa dinilai dilewati."""
-    vals = []
+def simulate_tp_pairs(sigs, k, cost):
+    """[(hasil_simulasi, hasil_aktual)] andai TP semua sinyal ada di kR (entry dan SL tetap).
+    Sinyal yang tidak bisa dinilai dilewati (mis. sinyal TP lama tanpa data pasca-TP untuk k yang lebih jauh dari TP aslinya).
+    Pasangan ini dibandingkan pada sinyal yang SAMA, supaya sinyal yang dilewati tidak membuat simulasi tampak lebih buruk atau lebih baik."""
+    out = []
     for s in sigs:
         cost_r = cost / s["sl_dist"]
         if eff_mfe(s) >= k - 1e-6 or (s["status"] == "HIT_TP" and k <= (s.get("rr") or 0) + 0.005):
-            vals.append(k - cost_r)
+            sim = k - cost_r
         elif s["status"] in ("HIT_SL", "CLOSED_TIME"):
-            vals.append(s["r"])
+            sim = s["r"]
         else:                                          # TP asli kena, tetapi harga tidak sampai kR
             p = s.get("post")
-            if p and p.get("end") and p.get("end_r") is not None:
-                vals.append(p["end_r"])
-    return vals
+            if not (p and p.get("end") and p.get("end_r") is not None):
+                continue
+            sim = p["end_r"]
+        out.append((sim, s["r"]))
+    return out
+
+
+def simulate_tp(sigs, k, cost):
+    """Daftar hasil R andai TP semua sinyal ada di kR (hanya sinyal yang bisa dinilai)."""
+    return [sim for sim, _ in simulate_tp_pairs(sigs, k, cost)]
