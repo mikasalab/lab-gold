@@ -26,6 +26,7 @@ Tujuan versi ini: mengukur dengan benar dulu (laporan, data jarak TP, putar ulan
 - Laporan: ringkasan per versi aturan dengan interval keyakinan 95% kasar, dan R per minggu (jumlah minggu selesai yang tidak negatif).
 - Mode workflow `replay` (`python -m labgold --replay`): memutar ulang usulan yang ditolak validator dengan candle M15 dari Twelve Data (1 permintaan, tanpa menulis database);
   hasil dikirim ke bot alert, dipisah "hanya RR rendah" dan "alasan lain".
+- Laporan "Jarak TP": simulasi dibandingkan dengan hasil aktual pada sinyal yang sama (sinyal lama tanpa data pasca-TP dilewati untuk TP yang lebih jauh, sehingga angka simulasi sendirian bisa menyesatkan).
 - Tes baru untuk semua hal di atas (50 tes).
 
 ## [0.1.2] - 2026-12-03
