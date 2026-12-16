@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "run = normal | check = uji data+gambar | ai_test = uji data+gambar+AI | telegram_test = kirim foto contoh | report = kirim laporan ke bot alert | force = analisis di luar sesi (uji)"
+        description: "run = normal | check = uji data+gambar | ai_test = uji data+gambar+AI | telegram_test = kirim foto contoh | report = kirim laporan ke bot alert | replay = putar ulang usulan yang ditolak validator (hasil ke bot alert) | force = analisis di luar sesi (uji)"
         type: choice
         default: run
         options:
@@ -16,6 +16,7 @@ on:
           - ai_test
           - telegram_test
           - report
+          - replay
           - force
 
 concurrency:
@@ -69,6 +70,9 @@ jobs:
       - name: Laporan kalibrasi
         if: ${{ inputs.mode == 'report' }}
         run: python -m labgold --report
+      - name: Putar ulang usulan yang ditolak
+        if: ${{ inputs.mode == 'replay' }}
+        run: python -m labgold --replay
       - name: Jalankan bot (paksa, uji)
         if: ${{ inputs.mode == 'force' }}
         run: python -m labgold --force
