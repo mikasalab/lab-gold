@@ -2,6 +2,32 @@
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/). Versi memakai Semantic Versioning.
 
+## [0.1.3] - 2026-12-15
+
+Temuan dari laporan 15 Des (aturan v0.2): 5 sinyal terkirim dalam 7 hari (8 hasil sejak 3 Des, rata-rata +0.54R, interval keyakinan masih sangat lebar), 79% usulan arah AI
+(19 dari 24) ditolak validator, 50 dari 62 WAIT berconfidence 4, sinyal bayangan 0, dan alasan penolakan di laporan tidak terkelompok karena teksnya memuat angka.
+Tujuan versi ini: mengukur dengan benar dulu (laporan, data jarak TP, putar ulang), memberi AI informasi yang lebih baik, dan tidak mengubah validator atau ambang.
+
+### Diubah
+- Prompt AI (aturan v0.3): confidence 4-5 yang angkanya bisa dirumuskan ditulis sebagai LONG/SHORT (LIMIT bila menunggu retest) sehingga tercatat sebagai sinyal bayangan; WAIT hanya
+  bila tidak ada peluang yang bisa dirumuskan; urutan JSON: analisa dan faktor lebih dulu, angka harga belakangan; informasi hierarki level (swing H1/H4, PDH/PDL, sesi lebih kuat daripada swing M15 dan angka bulat; bukan aturan).
+- `VERSION_RULES` menjadi `v0.3`. Laporan kini memisahkan hasil per versi aturan.
+- Tabel angka untuk AI: level dibagi "utama" (kemarin, swing H1/H4, sesi selesai) dan "minor" (angka bulat, sesi berjalan), jarak dalam dolar, ATR M15, dan ATR H1; level berharga sama digabung;
+  baris range hari ini dibanding ADR10 (dari candle H1 di cache, tanpa kredit tambahan); sisa waktu sampai batas sinyal baru.
+- Pelacak: untung terjauh (MFE) tidak lagi menghitung candle yang menyentuh SL, dan candle isi order LIMIT hanya dihitung sampai close. Hasil R sinyal tidak berubah.
+- Laporan: alasan penolakan dikelompokkan tanpa angka; menampilkan berapa usulan AI yang lolos validator dan berapa yang ditolak hanya karena RR rendah.
+- Rantai model AI: model yang sama (mis. utama dan cadangan diisi sama) tidak dipanggil dua kali.
+- Laporan yang panjang dipecah otomatis menjadi beberapa pesan (batas Telegram 4096 karakter).
+- Keputusan di database kini menyimpan `atr_m15` (dipakai untuk putar ulang).
+
+### Ditambahkan
+- Pemantauan pasca-TP: setelah TP kena, harga tetap dipantau (maks 48 candle M15) sampai menyentuh SL, tanpa mengubah hasil sinyal. Dipakai untuk laporan "Jarak TP":
+  persentase sinyal yang pernah untung >= 1R/1.5R/2R/3R dan simulasi rata-rata R andai TP dipasang di sana (terkirim + bayangan).
+- Laporan: ringkasan per versi aturan dengan interval keyakinan 95% kasar, dan R per minggu (jumlah minggu selesai yang tidak negatif).
+- Mode workflow `replay` (`python -m labgold --replay`): memutar ulang usulan yang ditolak validator dengan candle M15 dari Twelve Data (1 permintaan, tanpa menulis database);
+  hasil dikirim ke bot alert, dipisah "hanya RR rendah" dan "alasan lain".
+- Tes baru untuk semua hal di atas (50 tes).
+
 ## [0.1.2] - 2026-12-03
 
 Temuan: 7 hari pertama = 81 WAIT, 0 sinyal, 0 sinyal bayangan, semua WAIT berconfidence 7, alasan selalu "belum ada konfirmasi",

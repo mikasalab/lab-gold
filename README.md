@@ -16,12 +16,13 @@ sebagai foto. Default keputusan adalah **WAIT**.
 6. Validator kode memeriksa risiko. Lolos dan confidence >= ambang (awal 6) => kirim foto ke Telegram.
    Confidence di bawah ambang dilacak diam-diam sebagai sinyal "bayangan" untuk kalibrasi.
 7. Semua keputusan dicatat di MongoDB.
+8. Setelah TP kena, harga tetap dipantau sebentar (data jarak TP untuk laporan; tidak mengubah hasil sinyal).
 
 ## Struktur
 
 ```
 .github/workflows/trade.yml   workflow (dipicu cron-job.org)
-src/labgold/                  kode: config, data, snapshot, chart, ai, validator, tracker, notify, alerts, report, main
+src/labgold/                  kode: config, data, snapshot, chart, ai, validator, tracker, notify, alerts, report, replay, main
 prompts/system_prompt.md      prompt AI (70% trader profesional, 30% Expert Advisor)
 scripts/alert_fail.py         alert Telegram bila run GitHub gagal
 tests/                        uji unit dan end-to-end (tanpa internet)
@@ -51,6 +52,7 @@ tests/                        uji unit dan end-to-end (tanpa internet)
 | `ai_test` | seperti `check` ditambah satu panggilan AI (hanya status dicetak ke log) |
 | `telegram_test` | kirim foto contoh (data sintetis) ke bot sinyal dan pesan tes ke bot alert |
 | `report` | kirim laporan kalibrasi ke bot alert |
+| `replay` | putar ulang usulan AI yang ditolak validator (1 permintaan Twelve Data, hasil ke bot alert, tanpa menulis database) |
 | `force` | analisis di luar jam sesi (uji) |
 
 ## Validator risiko (nilai awal, ubah di `src/labgold/config.py`)
@@ -81,4 +83,7 @@ cd tests && PYTHONPATH=../src python -m unittest test_all -v
 - Gemini 3.5/3.1 Flash-Lite gratis: batas harian dan per menit yang berlaku lihat di Google AI Studio (halaman rate limit); bot memakai sekitar 32 request per hari.
   Gemini 3.1 Flash-Lite dijadwalkan mati paling cepat 7 Mei 2027: ganti lewat `GEMINI_FALLBACK_MODEL`.
 - Groq gratis: 8.000 token/menit; satu gambar = 2.048 token (cukup untuk cadangan).
+- Gemini 4 Hydrogen (`gemini-4-hydrogen`): tersedia di tier gratis; batas yang terlihat di AI Studio project ini (15 Des 2026): 5 permintaan/menit dan 20/hari, jadi hanya cocok sebagai cadangan.
+  Tes 15 Des mendapat HTTP 503 (server sibuk); uji ulang di jam lain sebelum dipakai. Jangan mengisi `GEMINI_THINKING=minimal` untuk model ini (menghasilkan HTTP 400).
+- Prompt: bila secret `PROMPT_TEXT` terisi, isi file `prompts/system_prompt.md` diabaikan; ganti isi secret itu juga atau hapus secret-nya.
 - MongoDB Atlas M0: 512 MB. GitHub Actions: gratis untuk repo publik (runner standar).
