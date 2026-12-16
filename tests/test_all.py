@@ -14,7 +14,7 @@ from labgold.snapshot import build_table, compute_levels, frames_from_rows
 from labgold.store import MemoryStore
 from labgold.config import VERSION_RULES
 from labgold.report import build_report, reason_key, split_message, summarize, wait_section
-from labgold.tracker import create_signal, eff_mfe, is_dup_shadow, process, reach_rates, simulate_tp, track_post, update_signals
+from labgold.tracker import create_signal, eff_mfe, is_dup_shadow, process, reach_rates, simulate_tp, simulate_tp_pairs, track_post, update_signals
 from labgold.validator import precheck, validate
 
 CTX = {"price": 4030.0, "atr_m15": 3.0, "atr_h1": 8.0}
@@ -404,6 +404,9 @@ class TestV03(unittest.TestCase):
         self.assertEqual(simulate_tp([a, b], 3.5, 0.3), [-1.05, -1.05])                          # TP terlalu jauh: sinyal A akan berakhir di SL
         old = {**SIG}                                                                             # sinyal lama tanpa data pasca-TP
         self.assertEqual(simulate_tp([old], 3.0, 0.3), [])                                       # tidak bisa dinilai: dilewati
+        pr = simulate_tp_pairs([a, b, old], 3.5, 0.3)                                            # pasangan (simulasi, aktual) pada sinyal yang sama
+        self.assertEqual(pr, [(-1.05, 1.45), (-1.05, -1.05)])
+        self.assertEqual(len(simulate_tp_pairs([a, b, old], 1.5, 0.3)), 3)                       # k <= TP asli: sinyal lama tetap bisa dinilai
 
     # ---- laporan
     def test_reason_key_groups_numbers(self):
@@ -430,7 +433,7 @@ class TestV03(unittest.TestCase):
         update_signals(st, [[3900, 4030, 4043, 4030, 4042], [4800, 4042, 4050, 4041, 4049]], 9500, CFG)
         txt = build_report(st, NOW)
         for k in ("Usulan arah dari AI", "ditolak hanya karena RR", "RR # di bawah minimum # — 2x", "Hasil sinyal terkirim", "CI95",
-                  "R per minggu", "Jarak TP", "pernah untung", "simulasi rata-rata", VERSION_RULES):
+                  "R per minggu", "Jarak TP", "pernah untung", "simulasi rata-rata", "vs aktual", VERSION_RULES):
             self.assertIn(k, txt)
         self.assertNotIn("1.34", txt)                                                              # angka tidak lagi memecah kelompok alasan
 
