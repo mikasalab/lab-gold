@@ -9,7 +9,7 @@ UTC = dt.timezone.utc
 
 SYMBOL = "XAUUSD"
 TD_SYMBOL = "XAU/USD"
-VERSION_RULES = "v0.2"
+VERSION_RULES = "v0.3"
 
 # show = jumlah candle di gambar; fetch = jumlah candle yang diambil (lebih banyak agar EMA200 sudah stabil)
 TF = {
@@ -63,6 +63,7 @@ def load_settings():
         cost_max_r=0.15,
         # ---- pelacak hasil ----
         fill_max_atr=1.0, limit_valid_candles=8, max_hold_candles=96,
+        post_tp_candles=48,                                # setelah TP kena, pantau terus maks 48 candle M15 (12 jam) untuk mengukur seberapa jauh harga lanjut
         # ---- alert ----
         wait_alert_ratio=0.98, wait_alert_days=3, zero_signal_days=3, min_analyses_day=10,
         data_escalate_runs=3,

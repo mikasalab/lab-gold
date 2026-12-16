@@ -1,5 +1,5 @@
 """Titik masuk lab-gold:  python -m labgold.main   (dipicu cron-job.org -> GitHub Actions).
-Opsi: --check (data+gambar, tanpa AI/Telegram) --ai-test (plus panggilan AI) --telegram-test --report --force"""
+Opsi: --check (data+gambar, tanpa AI/Telegram) --ai-test (plus panggilan AI) --telegram-test --report --replay --force"""
 import argparse
 import datetime as dt
 import sys
@@ -13,7 +13,8 @@ from .config import TF_ORDER, TOKEN_EXPIRY, VERSION_RULES, env, load_settings
 from .data import DataError, TwelveData, get_candles, get_macro, is_fresh
 from .econ_calendar import blackout_event, known, refresh_calendar, table_lines
 from .notify import Telegram, esc, fmt_caption, fmt_wib
-from .report import build_report, decisions_by_day
+from . import replay as replay_mod
+from .report import build_report, decisions_by_day, split_message
 from .session import ny_day_start, ny_now, session_state
 from .snapshot import build_table, compute_levels, frames_from_rows
 from .store import MemoryStore, MongoStore
@@ -21,9 +22,11 @@ from .tracker import OPEN, create_signal, is_dup_shadow, update_signals
 from .validator import precheck, validate
 
 
-def log_decision(store, now_ts, candle_ts, final, reason="", res=None, meta=None, bad=None, table="", price=None):
+def log_decision(store, now_ts, candle_ts, final, reason="", res=None, meta=None, bad=None, table="", price=None, atr=None):
     doc = {"ts": now_ts, "candle_ts": candle_ts, "final": final, "reason": reason[:200], "price": price,
            "rules": VERSION_RULES, "validator": bad or [], "table": table}
+    if atr is not None:
+        doc["atr_m15"] = round(float(atr), 3)
     if res:
         doc.update({k: res[k] for k in ("status", "confidence", "pola_visual", "tipe_entry", "entry", "stop_loss", "take_profit",
                                         "analisa_gambar", "faktor_kunci", "jebakan_terdeteksi")})
@@ -132,7 +135,7 @@ def run(store, td, tg, atg, now_ts, cfg, force=False, session=None, ai_fn=None):
         news = blackout_event(cal, now_ts, cfg["news_blackout_min"]) if known(cal, now_ts) else None
         why = precheck(store, now_ts, cfg, new_ok, news, ny_day_start(now_ts))
         if why:
-            log_decision(store, now_ts, candle_ts, "SKIP", why, table=table, price=ctx["price"])
+            log_decision(store, now_ts, candle_ts, "SKIP", why, table=table, price=ctx["price"], atr=ctx["atr_m15"])
             store.set("last_analyzed", candle_ts)
             print(f"[SKIP] {why}")
             return {"result": "SKIP", "reason": why}
@@ -146,7 +149,7 @@ def run(store, td, tg, atg, now_ts, cfg, force=False, session=None, ai_fn=None):
             alerts.fire("ai_gagal", str(e)[:250], now_ts, key="ai_gagal", ttl=3600)
             print(f"[AI GAGAL] percobaan {n}")
             if n >= 3:
-                log_decision(store, now_ts, candle_ts, "ERROR", str(e), table=table, price=ctx["price"])
+                log_decision(store, now_ts, candle_ts, "ERROR", str(e), table=table, price=ctx["price"], atr=ctx["atr_m15"])
                 store.set("last_analyzed", candle_ts)
             return {"result": "ERROR"}
         alerts.resolve("ai_gagal", now_ts, "Analisis AI kembali normal.", notify=False)
@@ -162,7 +165,7 @@ def run(store, td, tg, atg, now_ts, cfg, force=False, session=None, ai_fn=None):
             else:
                 final = "SIGNAL"
         reason = "; ".join(bad) if bad else (f"confidence {res['confidence']} < {cfg['min_confidence']}" if final == "BAWAH_AMBANG" else "")
-        log_decision(store, now_ts, candle_ts, final, reason, res, meta, bad, table, ctx["price"])
+        log_decision(store, now_ts, candle_ts, final, reason, res, meta, bad, table, ctx["price"], ctx["atr_m15"])
         store.set("last_analyzed", candle_ts)
         if final == "SIGNAL":
             sig = create_signal(store, res, ctx, candle_ts, now_ts, "SIGNAL", {"provider": meta["provider"], "model": meta["model"]})
@@ -235,7 +238,7 @@ def telegram_test(now_ts, cfg, tg, atg):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    for f in ("--check", "--ai-test", "--telegram-test", "--report", "--force"):
+    for f in ("--check", "--ai-test", "--telegram-test", "--report", "--replay", "--force"):
         ap.add_argument(f, action="store_true")
     args = ap.parse_args(argv)
     now, cfg = int(time.time()), load_settings()
@@ -256,8 +259,11 @@ def main(argv=None):
         if (now // 300) % 12 == 0:                                   # tanpa database tidak ada pencegah duplikat: sekali per jam
             Alerts(None, atg).fire("atlas", f"{type(e).__name__}: tidak bisa terhubung ke MongoDB Atlas", now)
         return 1
-    if args.report:
-        return 0 if atg.send(build_report(store, now), html=True) else 1
+    if args.report:                                                  # laporan panjang dipecah menjadi beberapa pesan
+        sent = [atg.send(m, html=True) for m in split_message(build_report(store, now, cfg))]
+        return 0 if all(sent) else 1
+    if args.replay:
+        return replay_mod.run_replay(store, TwelveData(env("TWELVE_DATA_KEY")), atg, now, cfg)
     try:
         run(store, TwelveData(env("TWELVE_DATA_KEY")), tg, atg, now, cfg, force=args.force)
         return 0

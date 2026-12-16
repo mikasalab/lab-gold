@@ -34,13 +34,13 @@ class TwelveData:
                 return
             self.sleeper(60.0 - (now - self._stamps[0]) + 0.3)
 
-    def fetch(self, tf):
+    def fetch(self, tf, outputsize=None):
         if not self.key:
             raise DataError("TWELVE_DATA_KEY belum diisi")
         self._throttle()
         self._stamps.append(self.clock())
         self.calls += 1
-        params = {"symbol": TD_SYMBOL, "interval": TF[tf]["td"], "outputsize": TF[tf]["fetch"],
+        params = {"symbol": TD_SYMBOL, "interval": TF[tf]["td"], "outputsize": int(outputsize or TF[tf]["fetch"]),
                   "timezone": "UTC", "order": "ASC", "apikey": self.key}
         try:
             r = self.session.get(URL, params=params, timeout=30)

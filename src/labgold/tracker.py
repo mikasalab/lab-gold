@@ -1,11 +1,14 @@
 """Pelacak hasil nyata sinyal (dan sinyal 'bayangan' di bawah ambang confidence) dari candle M15 tertutup.
-Konservatif: bila SL dan TP tersentuh di candle yang sama, SL dianggap lebih dulu. Hasil dalam R (kelipatan jarak SL), bersih biaya."""
+Konservatif: bila SL dan TP tersentuh di candle yang sama, SL dianggap lebih dulu. Hasil dalam R (kelipatan jarak SL), bersih biaya.
+v0.1.3: setelah TP kena, harga tetap dipantau (maks cfg['post_tp_candles']) sampai menyentuh SL atau waktu habis. Datanya dipakai untuk mengukur
+seberapa jauh harga biasanya lanjut dan 'bagaimana hasilnya andai TP lebih jauh' (lihat reach_rates dan simulate_tp)."""
 import datetime as dt
 
 from .config import VERSION_RULES
 
 OPEN = ("PENDING", "ACTIVE")
 KINDS = ("SIGNAL", "SHADOW")
+FILLED_DONE = ("HIT_TP", "HIT_SL", "CLOSED_TIME")
 
 
 def create_signal(store, res, ctx, candle_ts, now_ts, kind="SIGNAL", meta=None):
@@ -78,17 +81,23 @@ def process(s, rows, now_ts, cfg):
                     s["last_ts"], s["last_close"] = ts, cl
                     continue
                 s["status"], s["filled_ts"], just_filled = "ACTIVE", ts, True
-        fav = ((h - entry) if buy else (entry - l)) / dist
+        if just_filled:      # urutan di dalam candle tidak diketahui: untung hanya dihitung sampai close candle isi
+            fav = max(0.0, (cl - entry) if buy else (entry - cl)) / dist
+        else:
+            fav = ((h - entry) if buy else (entry - l)) / dist
         adv = ((entry - l) if buy else (h - entry)) / dist
-        s["mfe"], s["mae"] = max(s["mfe"], fav), max(s["mae"], adv)
-        s["bars"] += 1
         hit_sl = (l <= sl) if buy else (h >= sl)
         hit_tp = (h >= tp) if buy else (l <= tp)
+        s["mae"] = max(s["mae"], adv)
+        if not hit_sl:       # candle yang menyentuh SL: SL dianggap lebih dulu, jadi untung di candle itu tidak dihitung
+            s["mfe"] = max(s["mfe"], fav)
+        s["bars"] += 1
         if hit_sl:
             gap = (o < sl) if buy else (o > sl)
             _close(s, "HIT_SL", ts + 900, "SL tersentuh", _r(s, o if gap else sl, cost))
         elif hit_tp and not just_filled:
             _close(s, "HIT_TP", ts + 900, "TP tersentuh", _r(s, tp, cost))
+            _start_post(s, ts)
         else:
             d = dt.datetime.fromtimestamp(ts, dt.timezone.utc)
             if d.weekday() == 4 and d.hour * 60 + d.minute >= 20 * 60 + 45:
@@ -97,6 +106,40 @@ def process(s, rows, now_ts, cfg):
                 _close(s, "CLOSED_TIME", ts + 900, "batas waktu tahan terlampaui", _r(s, cl, cost))
         s["last_ts"], s["last_close"] = ts, cl
     return s["status"] not in OPEN
+
+
+def _start_post(s, ts):
+    """TP kena: mulai pantau kelanjutan harga (tidak mengubah hasil sinyal, hanya data untuk analisis jarak TP)."""
+    s["post"] = {"open": True, "last_ts": int(ts), "mfe": round(max(s["mfe"], s.get("rr") or 0.0), 3),
+                 "bars": 0, "end": None, "end_r": None}
+
+
+def track_post(s, rows, cfg):
+    """Lanjutkan pantauan pasca-TP. Berhenti saat harga menyentuh SL (TP yang lebih jauh akan gagal), saat batas candle, atau akhir pekan.
+    Mengembalikan True bila pantauan selesai."""
+    p = s.get("post")
+    if not p or not p.get("open"):
+        return False
+    buy = s["direction"] == "LONG"
+    entry, sl, dist = s["entry"], s["sl"], s["sl_dist"]
+    cost_r = (cfg["spread"] + cfg["slip"]) / dist
+    for c in rows:
+        ts, o, h, l, cl = c
+        if ts <= p["last_ts"]:
+            continue
+        p["last_ts"] = int(ts)
+        if (l <= sl) if buy else (h >= sl):          # SL tersentuh: untung di candle ini tidak dihitung (konservatif)
+            p.update(open=False, end="sl", end_r=round(-1 - cost_r, 3))
+            return True
+        fav = ((h - entry) if buy else (entry - l)) / dist
+        p["mfe"] = round(max(p["mfe"], fav), 3)
+        p["bars"] += 1
+        d = dt.datetime.fromtimestamp(ts, dt.timezone.utc)
+        if (d.weekday() == 4 and d.hour * 60 + d.minute >= 20 * 60 + 45) or p["bars"] >= cfg["post_tp_candles"]:
+            sign = 1 if buy else -1
+            p.update(open=False, end="time", end_r=round(sign * (cl - entry) / dist - cost_r, 3))
+            return True
+    return False
 
 
 def update_signals(store, m15_rows, now_ts, cfg):
@@ -109,17 +152,66 @@ def update_signals(store, m15_rows, now_ts, cfg):
             store.update_signal(s)
         if finished:
             done.append(s)
+    for s in store.signals(("HIT_TP",)):              # pasca-TP: tidak memengaruhi hasil, hanya data analisis
+        p = s.get("post")
+        if p and p.get("open"):
+            before = (p["last_ts"], p["open"])
+            track_post(s, m15_rows, cfg)
+            if (p["last_ts"], p["open"]) != before:
+                store.update_signal(s)
     return done
 
 
-def stats_by_confidence(store, kind="SIGNAL"):
-    """{confidence: {'n','win','sum_r'}} dari sinyal yang punya hasil (bukan EXPIRED)."""
+def stats_by_confidence(store, kind="SIGNAL", rules=None):
+    """{confidence: {'n','win','sum_r'}} dari sinyal yang punya hasil (bukan EXPIRED). rules=None: semua versi aturan."""
     out = {}
     for s in store.signals(kinds=(kind,)):
-        if s.get("r") is None:
+        if s.get("r") is None or (rules is not None and s.get("rules_version") != rules):
             continue
         o = out.setdefault(int(s["confidence"]), {"n": 0, "win": 0, "sum_r": 0.0})
         o["n"] += 1
         o["win"] += 1 if s["r"] > 0 else 0
         o["sum_r"] += s["r"]
     return dict(sorted(out.items()))
+
+
+# ------------------------------------------------------------------ analisis jarak TP (data pasca-TP)
+def eff_mfe(s):
+    """Untung terjauh (dalam R) yang tercapai sebelum SL. Untuk sinyal TP: memakai data pasca-TP bila ada (bila tidak, batas bawah)."""
+    p = s.get("post")
+    if s.get("status") == "HIT_TP" and p:
+        return max(s.get("mfe", 0.0), p.get("mfe", 0.0))
+    return s.get("mfe", 0.0)
+
+
+def filled_done(store, kinds=("SIGNAL", "SHADOW"), rules=None):
+    """Sinyal yang sempat terisi dan sudah selesai (punya hasil R)."""
+    out = []
+    for s in store.signals(FILLED_DONE, kinds):
+        if s.get("filled_ts") and s.get("r") is not None and (rules is None or s.get("rules_version") == rules):
+            out.append(s)
+    return out
+
+
+def reach_rates(sigs, ks=(1.0, 1.5, 2.0, 3.0)):
+    """{k: persentase sinyal yang pernah untung >= kR sebelum SL}."""
+    if not sigs:
+        return {}
+    return {k: sum(1 for s in sigs if eff_mfe(s) >= k - 1e-6 or (s["status"] == "HIT_TP" and k <= (s.get("rr") or 0) + 0.005)) / len(sigs)
+            for k in ks}
+
+
+def simulate_tp(sigs, k, cost):
+    """Daftar hasil R andai TP semua sinyal ada di kR (entry dan SL tetap). Sinyal yang tidak bisa dinilai dilewati."""
+    vals = []
+    for s in sigs:
+        cost_r = cost / s["sl_dist"]
+        if eff_mfe(s) >= k - 1e-6 or (s["status"] == "HIT_TP" and k <= (s.get("rr") or 0) + 0.005):
+            vals.append(k - cost_r)
+        elif s["status"] in ("HIT_SL", "CLOSED_TIME"):
+            vals.append(s["r"])
+        else:                                          # TP asli kena, tetapi harga tidak sampai kR
+            p = s.get("post")
+            if p and p.get("end") and p.get("end_r") is not None:
+                vals.append(p["end_r"])
+    return vals

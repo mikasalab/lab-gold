@@ -32,7 +32,11 @@ def model_chain():
     chain = [("gemini", env("GEMINI_MODEL", "gemini-3.5-flash-lite")),
              ("gemini", env("GEMINI_FALLBACK_MODEL", "gemini-3.1-flash-lite")),
              ("groq", env("GROQ_MODEL", "qwen/qwen3.8-27b"))]
-    return [(p, m) for p, m in chain if m]
+    out = []
+    for p, m in chain:                                  # model yang sama (mis. utama dan cadangan diisi sama) tidak dipanggil dua kali
+        if m and (p, m) not in out:
+            out.append((p, m))
+    return out
 
 
 # ------------------------------------------------------------------ parsing

@@ -34,6 +34,7 @@ class FakeTD:
     def __init__(self, now_ts, seed=1):
         self.rows, self.calls = make_rows(now_ts, seed), 0
 
-    def fetch(self, tf):
+    def fetch(self, tf, outputsize=None):
         self.calls += 1
-        return [list(r) for r in self.rows[tf]]
+        rows = [list(r) for r in self.rows[tf]]
+        return rows[-outputsize:] if outputsize else rows

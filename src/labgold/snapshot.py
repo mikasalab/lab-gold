@@ -85,6 +85,30 @@ def _candle_line(r):
             f"{' (hijau)' if r.close >= r.open else ' (merah)'}")
 
 
+def adr_line(h1, now_ts, n=10, min_candles=18):
+    """Range hari trading emas ini dibanding rata-rata range harian (dari candle H1 di cache; tanpa kredit API tambahan)."""
+    dates = _srv_date(h1.ts.values)
+    cur = _srv_date([now_ts]).iloc[0]
+    days = []
+    for d in sorted({d for d in dates if d < cur}):
+        sub = h1[(dates == d).values]
+        if len(sub) >= min_candles:                     # hari yang datanya tidak lengkap tidak dihitung
+            days.append(float(sub.high.max() - sub.low.min()))
+    days = days[-n:]
+    if len(days) < 5:
+        return None
+    adr = sum(days) / len(days)
+    sub = h1[(dates == cur).values]
+    today = float(sub.high.max() - sub.low.min()) if len(sub) else 0.0
+    return (f"Range hari ini (hari trading emas): ${today:.2f} dari rata-rata ${adr:.2f} (ADR{len(days)}) = {100 * today / adr:.0f}% | "
+            f"sisa rata-rata kira-kira ${max(0.0, adr - today):.2f} (perkiraan kasar, bukan batas)")
+
+
+def _is_major(l):
+    """Level utama: kemarin (PDH/PDL), swing H1/H4, sesi Asia/London yang sudah selesai. Minor: angka bulat dan sesi yang masih berjalan."""
+    return l["group"] in ("hari", "swing") or (l["group"] == "sesi" and "berjalan" not in l["name"])
+
+
 def build_table(frames, levels, macro, cal_lines, now_ts, cfg):
     m15, h1, h4 = frames["M15"], frames["H1"], frames["H4"]
     price = float(m15.close.iloc[-1])
@@ -92,10 +116,17 @@ def build_table(frames, levels, macro, cal_lines, now_ts, cfg):
     n = ny_now(now_ts)
     mins_open = max(0, round((n.hour + n.minute / 60 - cfg["session_start_ny"]) * 60))
     mins_left = max(0, round((cfg["session_end_ny"] - n.hour - n.minute / 60) * 60))
+    cutoff = cfg["session_end_ny"] - cfg["no_new_last_min"] / 60
+    if n.weekday() == 4:
+        cutoff = min(cutoff, cfg["friday_cutoff_ny"])
+    mins_cut = max(0, round((cutoff - n.hour - n.minute / 60) * 60))
     cost = cfg["spread"] + cfg["slip"]
     L = [f"XAUUSD spot | sekarang {_wib(now_ts, '%d %b %Y %H:%M')} WIB ({n:%H:%M} New York)",
          f"Harga terakhir (close M15 {_wib(m15.ts.iloc[-1] + 900, '%H:%M')} WIB): {price:.2f}",
-         f"Sesi New York: {mins_open} menit sejak open, sisa {mins_left} menit | biaya masuk (spread+slip) sekitar ${cost:.2f} (= {cost / a15:.2f} ATR M15)"]
+         f"Sesi New York: {mins_open} menit sejak open, sisa {mins_left} menit, sinyal baru masih boleh {mins_cut} menit lagi | biaya masuk (spread+slip) sekitar ${cost:.2f} (= {cost / a15:.2f} ATR M15)"]
+    adr = adr_line(h1, now_ts)
+    if adr:
+        L.append(adr)
     for tf, df, emas in (("H4", h4, (50, 200)), ("H1", h1, (50, 200)), ("M15", m15, (20, 50))):
         r = df.iloc[-1]
         e1, e2 = (float(r[f"ema{e}"]) for e in emas)
@@ -108,9 +139,20 @@ def build_table(frames, levels, macro, cal_lines, now_ts, cfg):
 
     def lv(l):
         d = abs(l["price"] - price)
-        return f"{l['name']} {l['price']:.2f} (${d:.2f} = {d / a15:.1f} ATR M15)"
-    L.append("Level di atas harga: " + (" | ".join(lv(l) for l in above[:5]) or "-"))
-    L.append("Level di bawah harga: " + (" | ".join(lv(l) for l in below[:5]) or "-"))
+        return f"{l['name']} {l['price']:.2f} (${d:.2f} = {d / a15:.1f} ATR M15 · {d / a1:.1f} ATR H1)"
+
+    def show(items, k):
+        merged = []
+        for l in items:                                 # level dengan harga hampir sama digabung: 'London L + H1 SwL1'
+            if merged and abs(l["price"] - merged[-1]["price"]) < 0.05:
+                merged[-1] = {**merged[-1], "name": merged[-1]["name"] + " + " + l["name"]}
+            else:
+                merged.append(dict(l))
+        return " | ".join(lv(l) for l in merged[:k]) or "-"
+    L.append("Level di atas harga [utama: kemarin, swing H1/H4, sesi selesai]: " + show([l for l in above if _is_major(l)], 4))
+    L.append("Level di bawah harga [utama: kemarin, swing H1/H4, sesi selesai]: " + show([l for l in below if _is_major(l)], 4))
+    L.append("Level di atas harga [minor: angka bulat, sesi berjalan]: " + show([l for l in above if not _is_major(l)], 2))
+    L.append("Level di bawah harga [minor: angka bulat, sesi berjalan]: " + show([l for l in below if not _is_major(l)], 2))
     if macro:
         parts = []
         for k, v in macro.items():
