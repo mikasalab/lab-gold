@@ -3,7 +3,7 @@ import unittest
 
 from helpers import CFG, NOW, FakeTG, OfflineSession, Resp
 
-from labgold import ai, main as lg_main
+from labgold import ai, main as lg_main, replay
 from labgold.chart import render
 from labgold.data import DataError, clean_candles, get_candles
 from labgold.demo import FakeTD, make_rows
@@ -12,8 +12,9 @@ from labgold.notify import fmt_caption
 from labgold.session import session_state
 from labgold.snapshot import build_table, compute_levels, frames_from_rows
 from labgold.store import MemoryStore
-from labgold.report import build_report, wait_section
-from labgold.tracker import create_signal, is_dup_shadow, process, update_signals
+from labgold.config import VERSION_RULES
+from labgold.report import build_report, reason_key, split_message, summarize, wait_section
+from labgold.tracker import create_signal, eff_mfe, is_dup_shadow, process, reach_rates, simulate_tp, track_post, update_signals
 from labgold.validator import precheck, validate
 
 CTX = {"price": 4030.0, "atr_m15": 3.0, "atr_h1": 8.0}
@@ -256,6 +257,12 @@ class TestRun(unittest.TestCase):
         self.assertEqual(self.go().get("skipped"), "sudah dianalisis")
         self.assertEqual(len(self.tg.photos), 1)
 
+    def test_decision_stores_atr(self):
+        self.go()
+        d = self.store.decisions_since(0)[0]
+        self.assertAlmostEqual(d["atr_m15"], self.ctx["atr_m15"], places=2)
+        self.assertEqual(d["rules"], VERSION_RULES)
+
     def test_next_candle_blocked_by_open_signal(self):
         self.go()
         out = self.go(NOW + 900)
@@ -322,7 +329,7 @@ class TestV02(unittest.TestCase):
     def test_report_wait_section(self):
         st = MemoryStore()
         for k in range(5):
-            st.add_decision({"ts": NOW - 900 * k, "candle_ts": NOW, "final": "WAIT", "rules": "v0.2", "confidence": 3 + k % 3,
+            st.add_decision({"ts": NOW - 900 * k, "candle_ts": NOW, "final": "WAIT", "rules": VERSION_RULES, "confidence": 3 + k % 3,
                              "condong": "SHORT", "kondisi_pemicu": "tunggu pullback ke 3650", "analisa_gambar": "uji " * 80,
                              "model": "gemini-3.5-flash-lite", "fallback": False})
         st.add_decision({"ts": NOW - 5000, "candle_ts": NOW, "final": "WAIT", "rules": "v0.1", "confidence": 7})   # versi lama: diabaikan
@@ -332,6 +339,186 @@ class TestV02(unittest.TestCase):
         self.assertIn("pemicu", txt)
         self.assertLess(len(txt), 4096)
         self.assertEqual(wait_section([]), [])
+
+
+SIG = dict(status="HIT_TP", rr=1.5, mfe=1.6, sl_dist=6.0, r=1.45, filled_ts=1, post=None)
+
+
+class TestV03(unittest.TestCase):
+    def sig(self, **kw):
+        return create_signal(MemoryStore(), res(**kw), CTX, 1000, 1000)
+
+    # ---- pelacak: MFE konservatif dan pemantauan pasca-TP
+    def test_mfe_ignores_sl_candle(self):
+        s = self.sig()
+        process(s, [[1900, 4030, 4045, 4020, 4030]], 5000, CFG)          # SL dan TP di candle sama: SL dulu
+        self.assertEqual(s["status"], "HIT_SL")
+        self.assertEqual(s["mfe"], 0)
+        self.assertGreater(s["mae"], 1)
+
+    def test_limit_fill_candle_counts_favorable_only_to_close(self):
+        s = self.sig(tipe="LIMIT", entry=4027, sl=4021, tp=4039)
+        process(s, [[2800, 4030, 4034, 4026.5, 4029]], 5000, CFG)
+        self.assertEqual(s["status"], "ACTIVE")
+        self.assertAlmostEqual(s["mfe"], (4029 - 4027) / 6, places=3)    # bukan (4034-4027)/6
+
+    def test_post_tp_tracking(self):
+        s = self.sig()                                                    # LONG 4030, SL 4024, TP 4042 (RR 2)
+        process(s, [[1900, 4030, 4043, 4030, 4042]], 5000, CFG)
+        self.assertEqual(s["status"], "HIT_TP")
+        self.assertTrue(s["post"]["open"])
+        self.assertGreaterEqual(s["post"]["mfe"], 2.0)
+        self.assertFalse(track_post(s, [[2800, 4042, 4048, 4040, 4047]], CFG))      # harga lanjut naik: masih dipantau
+        self.assertAlmostEqual(s["post"]["mfe"], 3.0, places=2)
+        self.assertTrue(track_post(s, [[3700, 4047, 4049, 4023, 4025]], CFG))       # lalu menyentuh SL: selesai, untung candle itu tidak dihitung
+        self.assertEqual(s["post"]["end"], "sl")
+        self.assertAlmostEqual(s["post"]["mfe"], 3.0, places=2)
+        self.assertEqual(s["status"], "HIT_TP")                                    # hasil sinyal asli tidak berubah
+        self.assertAlmostEqual(eff_mfe(s), 3.0, places=2)
+
+    def test_post_tp_time_limit(self):
+        s = self.sig()
+        process(s, [[1900, 4030, 4043, 4030, 4042]], 5000, CFG)
+        cfg = {**CFG, "post_tp_candles": 2}
+        track_post(s, [[2800, 4042, 4044, 4040, 4043], [3700, 4043, 4045, 4041, 4044]], cfg)
+        self.assertFalse(s["post"]["open"])
+        self.assertEqual(s["post"]["end"], "time")
+
+    def test_update_signals_tracks_post_tp(self):
+        st = MemoryStore()
+        create_signal(st, res(), CTX, 1000, 1000)
+        update_signals(st, [[1900, 4030, 4043, 4030, 4042]], 5000, CFG)
+        update_signals(st, [[1900, 4030, 4043, 4030, 4042], [2800, 4042, 4050, 4041, 4049]], 6000, CFG)
+        s = st.signals()[0]
+        self.assertEqual(s["status"], "HIT_TP")
+        self.assertAlmostEqual(s["post"]["mfe"], (4050 - 4030) / 6, places=2)
+
+    # ---- jarak TP: tingkat tercapai dan simulasi
+    def test_reach_and_simulate(self):
+        a = {**SIG, "post": {"mfe": 3.2, "end": "sl", "end_r": -1.05, "open": False}, "mfe": 1.6}      # TP 1.5R kena, lanjut sampai 3.2R
+        b = {**SIG, "status": "HIT_SL", "mfe": 0.4, "r": -1.05}
+        rr = reach_rates([a, b], (1.0, 1.5, 3.0, 3.5))
+        self.assertEqual((rr[1.0], rr[1.5], rr[3.0], rr[3.5]), (0.5, 0.5, 0.5, 0.0))
+        self.assertAlmostEqual(sum(simulate_tp([a, b], 1.5, 0.3)) / 2, (1.45 - 1.05) / 2, places=3)
+        self.assertAlmostEqual(sum(simulate_tp([a, b], 3.0, 0.3)) / 2, (2.95 - 1.05) / 2, places=3)
+        self.assertEqual(simulate_tp([a, b], 3.5, 0.3), [-1.05, -1.05])                          # TP terlalu jauh: sinyal A akan berakhir di SL
+        old = {**SIG}                                                                             # sinyal lama tanpa data pasca-TP
+        self.assertEqual(simulate_tp([old], 3.0, 0.3), [])                                       # tidak bisa dinilai: dilewati
+
+    # ---- laporan
+    def test_reason_key_groups_numbers(self):
+        self.assertEqual(reason_key("RR 1.34 di bawah minimum 1.5"), reason_key("RR 0.96 di bawah minimum 1.5"))
+        self.assertEqual(reason_key("entry MARKET 1.20 dari harga (2.0 ATR) melebihi 0.6 ATR M15"), "entry MARKET # dari harga melebihi # ATR M15")
+        self.assertNotEqual(reason_key("RR 1.3 di bawah minimum 1.5"), reason_key("SL terlalu dekat (1.0 < 0.8 ATR M15)"))
+
+    def test_summarize(self):
+        sm = summarize([1.5, -1.0, 2.0])
+        self.assertEqual((sm["n"], sm["win"]), (3, 2))
+        self.assertAlmostEqual(sm["mean"], 2.5 / 3, places=4)
+        self.assertLess(sm["ci"][0], sm["mean"] < sm["ci"][1] and sm["ci"][0] + 1e-9 or 0)
+        self.assertIsNone(summarize([1.0])["ci"])
+        self.assertIsNone(summarize([]))
+
+    def test_report_sections(self):
+        st = MemoryStore()
+        for k, why in enumerate(["RR 1.34 di bawah minimum 1.5", "RR 0.96 di bawah minimum 1.5", "SL terlalu dekat (1.0 < 0.8 ATR M15)"]):
+            st.add_decision({"ts": NOW - 900 * k, "candle_ts": NOW, "final": "DITOLAK", "validator": [why], "rules": VERSION_RULES})
+        st.add_decision({"ts": NOW - 5000, "candle_ts": NOW, "final": "SIGNAL", "validator": [], "rules": VERSION_RULES, "faktor_kunci": ["EMA"]})
+        for k in (1000, 2000, 3000):
+            create_signal(st, res(), CTX, k, k)
+        update_signals(st, [[3900, 4030, 4043, 4030, 4042]], 9000, CFG)
+        update_signals(st, [[3900, 4030, 4043, 4030, 4042], [4800, 4042, 4050, 4041, 4049]], 9500, CFG)
+        txt = build_report(st, NOW)
+        for k in ("Usulan arah dari AI", "ditolak hanya karena RR", "RR # di bawah minimum # — 2x", "Hasil sinyal terkirim", "CI95",
+                  "R per minggu", "Jarak TP", "pernah untung", "simulasi rata-rata", VERSION_RULES):
+            self.assertIn(k, txt)
+        self.assertNotIn("1.34", txt)                                                              # angka tidak lagi memecah kelompok alasan
+
+    def test_split_message(self):
+        text = "\n\n".join(f"<b>Bagian {i}</b>\n" + "isi " * 150 for i in range(12))
+        parts = split_message(text, 3900)
+        self.assertGreater(len(parts), 1)
+        self.assertTrue(all(len(p) <= 3900 for p in parts))
+        self.assertEqual("\n\n".join(parts), text)
+        self.assertEqual(split_message("pendek"), ["pendek"])
+
+    # ---- replay usulan yang ditolak
+    def _docs(self):
+        rows = [r for r in make_rows(NOW)["M15"] if r[0] + 900 <= NOW]
+        out = []
+        for idx, d, why in ((-40, "LONG", "RR 1.17 di bawah minimum 1.5"), (-39, "LONG", "RR 1.17 di bawah minimum 1.5"), (-25, "SHORT", "SL terlalu dekat (1.0 < 0.8 ATR M15)")):
+            c = rows[idx]
+            e = round(c[4], 2)
+            sl, tp = (e - 6, e + 7) if d == "LONG" else (e + 3, e - 8)
+            out.append({"ts": c[0] + 930, "candle_ts": c[0], "final": "DITOLAK", "status": d, "tipe_entry": "MARKET", "entry": e, "stop_loss": sl,
+                        "take_profit": tp, "confidence": 6, "price": e, "validator": [why], "table": "[M15] close 4000.00 | EMA20 1 | EMA50 1 | RSI 50 | ATR 3.00 | ADX 10"})
+        c = rows[-10]
+        out.append({"ts": c[0] + 930, "candle_ts": c[0], "final": "DITOLAK", "status": "LONG", "tipe_entry": "MARKET", "entry": 4000.0, "stop_loss": 4010.0,
+                    "take_profit": 4020.0, "confidence": 6, "price": 4000.0, "validator": ["urutan harga salah"], "table": ""})     # geometri salah: dilewati
+        out.append({"ts": c[0] + 930, "candle_ts": c[0], "final": "WAIT", "status": "WAIT"})                                          # bukan DITOLAK: dilewati
+        return rows, out
+
+    def test_replay_decisions(self):
+        rows, docs = self._docs()
+        out = replay.replay_decisions(docs, rows, CFG)
+        self.assertEqual(len(out), 2)                                                                # duplikat digabung, yang tidak valid dilewati
+        self.assertEqual([o["group"] for o in out], ["hanya RR rendah", "alasan lain"])
+        d = docs[0]
+        exp = create_signal(MemoryStore(), {"status": "LONG", "confidence": 6, "pola_visual": "", "tipe_entry": "MARKET", "entry": d["entry"], "stop_loss": d["stop_loss"],
+                                            "take_profit": d["take_profit"], "analisa_gambar": "", "faktor_kunci": [], "jebakan_terdeteksi": []},
+                            {"price": d["entry"], "atr_m15": 3.0}, d["candle_ts"], d["ts"], "SHADOW")
+        process(exp, rows, d["ts"], CFG)
+        self.assertEqual(out[0]["status"], exp["status"])
+        self.assertEqual(out[0]["r"], exp["r"])
+        self.assertEqual(replay.parse_atr({"table": docs[0]["table"]}), 3.0)
+        self.assertIsNone(replay.parse_atr({"table": ""}))
+
+    def test_replay_skips_when_price_history_too_short(self):
+        rows, docs = self._docs()
+        self.assertEqual(replay.replay_decisions(docs, rows[-5:], CFG), [])
+
+    def test_run_replay_sends_to_alert_bot(self):
+        _, docs = self._docs()
+        st, td, atg = MemoryStore(), FakeTD(NOW), FakeTG()
+        for d in docs:
+            st.add_decision(d)
+        self.assertEqual(replay.run_replay(st, td, atg, NOW, CFG), 0)
+        self.assertEqual(td.calls, 1)
+        self.assertIn("PUTAR ULANG", atg.texts[0])
+        self.assertIn("hanya RR rendah", atg.texts[0])
+        empty = FakeTG()
+        self.assertEqual(replay.run_replay(MemoryStore(), td, empty, NOW, CFG), 0)
+        self.assertIn("Tidak ada", empty.texts[0])
+
+    # ---- tabel, prompt, rantai model
+    def test_table_has_new_blocks(self):
+        frames, levels = pipeline()
+        table, _ = build_table(frames, levels, {}, [], NOW, CFG)
+        for k in ("Range hari ini", "ADR", "sinyal baru masih boleh", "[utama:", "[minor:", "ATR H1", "Level di atas harga", "Level di bawah harga"):
+            self.assertIn(k, table)
+        self.assertLess(len(table), 4000)
+
+    def test_prompt_v03(self):
+        text = ai.PROMPT_FILE.read_text(encoding="utf-8")
+        seg = text[text.index("KELUARAN"):]
+        self.assertLess(seg.index('"analisa_gambar"'), seg.index('"entry"'))                         # penalaran sebelum angka
+        self.assertLess(seg.index('"faktor_kunci"'), seg.index('"stop_loss"'))
+        for k in ("tipe_entry LIMIT", "ADR", "kolam likuiditas"):
+            self.assertIn(k, text)
+        for k in ("analisa_gambar", "faktor_kunci", "jebakan_terdeteksi", "status", "condong", "pola_visual", "tipe_entry", "entry", "stop_loss", "take_profit", "confidence", "kondisi_pemicu"):
+            self.assertIn(f'"{k}"', seg)
+
+    def test_model_chain_has_no_duplicates(self):
+        import os
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"GEMINI_MODEL": "gemini-4-hydrogen", "GEMINI_FALLBACK_MODEL": "gemini-4-hydrogen", "GROQ_MODEL": "qwen/qwen3.8-27b"}):
+            chain = ai.model_chain()
+        self.assertEqual(chain, [("gemini", "gemini-4-hydrogen"), ("groq", "qwen/qwen3.8-27b")])
+
+    def test_fakeTD_outputsize(self):
+        td = FakeTD(NOW)
+        self.assertEqual(len(td.fetch("M15", 50)), 50)
+        self.assertEqual(len(td.fetch("M15")), len(td.rows["M15"]))
 
 
 if __name__ == "__main__":
